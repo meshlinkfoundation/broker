@@ -300,11 +300,13 @@ export default function CaptivePortal() {
         description: "Creating secure checkout session...",
       });
 
-      // Call server to create Stripe Checkout Session (also grants temp internet access)
+      // Call server to create Stripe Checkout Session (also grants temp internet access).
+      // The broker binds the session to this device identifier, which is
+      // required again when verifying payment on the return URL.
       const response = await fetch('/api/payment/create-checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tierId: tier.id }),
+        body: JSON.stringify({ tierId: tier.id, userIdentifier }),
       });
 
       if (!response.ok) {
