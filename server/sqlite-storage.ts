@@ -15,6 +15,41 @@ function storedDate(value: string | null | undefined): Date | null {
   return new Date(normalized);
 }
 
+// Build an UPDATE SET clause from an explicit column allow-list. Update payloads
+// may originate from request bodies, so column names must never be interpolated
+// straight from object keys (that would be SQL injection / arbitrary column
+// writes). Unknown keys are ignored.
+function buildUpdate(
+  updates: Record<string, unknown>,
+  columns: readonly string[],
+  excluded: readonly string[] = [],
+): { fields: string; values: unknown[] } {
+  const allowed = new Set(columns);
+  const skip = new Set(excluded);
+  const entries = Object.entries(updates).filter(
+    ([key, value]) => allowed.has(key) && !skip.has(key) && value !== undefined,
+  );
+  return {
+    fields: entries.map(([key]) => `${key} = ?`).join(', '),
+    values: entries.map(([, value]) => value),
+  };
+}
+
+const HOTSPOT_SESSION_COLUMNS = [
+  'userId', 'packageId', 'status', 'dataUsedMB', 'startTime', 'endTime',
+] as const;
+
+const TRANSACTION_COLUMNS = [
+  'networkId', 'sessionId', 'fromAddress', 'toAddress', 'amount', 'gasUsed',
+  'status', 'blockNumber', 'timestamp',
+] as const;
+
+const ACCESS_SESSION_COLUMNS = [
+  'userIdentifier', 'clientIp', 'tierId', 'tierName', 'paymentMethod',
+  'paymentReference', 'status', 'dataLimitMB', 'dataUsedMB', 'speedMbps',
+  'price', 'startDate', 'expiryDate', 'createdAt', 'lastAccessAt',
+] as const;
+
 export class SQLiteStorage implements IStorage {
   private db: Database.Database;
 
@@ -304,8 +339,11 @@ export class SQLiteStorage implements IStorage {
   }
 
   async updateHotspotSession(id: number, updates: Partial<HotspotSession>): Promise<HotspotSession | undefined> {
-    const fields = Object.keys(updates).filter(key => key !== 'id').map(key => `${key} = ?`).join(', ');
-    const values = Object.entries(updates).filter(([key]) => key !== 'id').map(([_, value]) => value);
+    const { fields, values } = buildUpdate(
+      updates as Record<string, unknown>,
+      HOTSPOT_SESSION_COLUMNS,
+      ['id'],
+    );
     
     if (fields.length === 0) return this.getHotspotSession(id);
     
@@ -341,8 +379,11 @@ export class SQLiteStorage implements IStorage {
   }
 
   async updateTransaction(hash: string, updates: Partial<Transaction>): Promise<Transaction | undefined> {
-    const fields = Object.keys(updates).filter(key => key !== 'hash').map(key => `${key} = ?`).join(', ');
-    const values = Object.entries(updates).filter(([key]) => key !== 'hash').map(([_, value]) => value);
+    const { fields, values } = buildUpdate(
+      updates as Record<string, unknown>,
+      TRANSACTION_COLUMNS,
+      ['hash'],
+    );
     
     if (fields.length === 0) return this.getTransaction(hash);
     
@@ -434,16 +475,19 @@ export class SQLiteStorage implements IStorage {
   }
 
   async updateAccessSession(sessionGuid: string, updates: Partial<AccessSession>): Promise<AccessSession | undefined> {
-    const fields = Object.keys(updates).filter(key => key !== 'sessionGuid' && key !== 'id').map(key => `${key} = ?`).join(', ');
-    const values = Object.entries(updates).filter(([key]) => key !== 'sessionGuid' && key !== 'id').map(([_, value]) => {
-      if (value instanceof Date) return value.toISOString();
-      return value;
-    });
+    const { fields, values } = buildUpdate(
+      updates as Record<string, unknown>,
+      ACCESS_SESSION_COLUMNS,
+      ['id', 'sessionGuid'],
+    );
+    const serializedValues = values.map((value) => (
+      value instanceof Date ? value.toISOString() : value
+    ));
     
     if (fields.length === 0) return this.getAccessSession(sessionGuid);
     
     const stmt = this.db.prepare(`UPDATE access_sessions SET ${fields} WHERE sessionGuid = ?`);
-    stmt.run(...values, sessionGuid);
+    stmt.run(...serializedValues, sessionGuid);
     return this.getAccessSession(sessionGuid);
   }
 
