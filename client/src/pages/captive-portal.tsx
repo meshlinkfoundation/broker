@@ -389,31 +389,21 @@ export default function CaptivePortal() {
     }
   };
 
-  // Generate device identifier from available browser/network information
+  // Generate an unguessable device identifier. These identifiers act as the
+  // bearer credential for restoring an access session, so they must come from
+  // a cryptographically secure source.
   const generateDeviceIdentifier = (): string => {
-    const components = [];
-    
-    // Browser fingerprinting components
-    components.push(navigator.userAgent);
-    components.push(screen.width + 'x' + screen.height);
-    components.push(navigator.language);
-    components.push(Intl.DateTimeFormat().resolvedOptions().timeZone);
-    
-    // Add random component to ensure uniqueness
-    components.push(Date.now().toString());
-    components.push(Math.random().toString(36).substring(2));
-    
-    // Create hash-like identifier
-    const deviceString = components.join('|');
-    let hash = 0;
-    for (let i = 0; i < deviceString.length; i++) {
-      const char = deviceString.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash = hash & hash; // Convert to 32-bit integer
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      let token = '';
+      for (let index = 0; index < bytes.length; index += 1) {
+        const value = bytes[index];
+        token += value < 16 ? `0${value.toString(16)}` : value.toString(16);
+      }
+      return `device_${token}`;
     }
-    
-    // Format as device ID
-    return `device_${Math.abs(hash).toString(36)}_${Date.now()}`;
+    return `device_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
   };
 
   const processCryptoPayment = async (tier: ConfigTier) => {

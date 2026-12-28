@@ -32,13 +32,24 @@ interface PortalConfig {
 
 type PortalState = "loading" | "ready" | "connecting" | "connected" | "error";
 
-function deviceIdentifier(): string {
-  const seed = `${navigator.userAgent}|${screen.width}x${screen.height}|${Date.now()}|${Math.random()}`;
-  let hash = 0;
-  for (let index = 0; index < seed.length; index += 1) {
-    hash = ((hash << 5) - hash + seed.charCodeAt(index)) | 0;
+function randomDeviceToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    let token = "";
+    for (let index = 0; index < bytes.length; index += 1) {
+      const value = bytes[index];
+      token += value < 16 ? `0${value.toString(16)}` : value.toString(16);
+    }
+    return token;
   }
-  return `device_${Math.abs(hash).toString(36)}_${Date.now()}`;
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+}
+
+function deviceIdentifier(): string {
+  // The device identifier is the bearer credential used to restore an access
+  // session, so it must be unguessable.
+  return `device_${randomDeviceToken()}`;
 }
 
 function getOrCreateDeviceIdentifier(): string {

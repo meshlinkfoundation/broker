@@ -743,6 +743,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!session) return res.json({ restored: false });
 
       const clientIp = networkManager.getClientIp(req);
+      const previousIp = typeof (session as any).clientIp === "string" ? (session as any).clientIp : "";
+      if (previousIp && previousIp !== clientIp) {
+        // A session may only be bound to one client at a time. Revoking the
+        // previous address prevents one identifier from being shared across
+        // several devices at once.
+        await networkManager.revokeAccess(previousIp);
+      }
       const remainingSeconds = Math.max(
         1,
         Math.ceil((new Date(session.expiryDate).getTime() - now) / 1000),
@@ -799,28 +806,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
     } catch (error) {
       res.status(500).json({ error: "Failed to check access status" });
-    }
-  });
-
-  // Get user's access sessions
-  app.get("/api/access/user/:userIdentifier", async (req, res) => {
-    try {
-      const { userIdentifier } = req.params;
-      const sessions = await storage.getAccessSessionsByUser(userIdentifier);
-
-      res.json(sessions.map(session => ({
-        sessionGuid: session.sessionGuid,
-        tierName: session.tierName,
-        status: session.status,
-        dataLimitMB: session.dataLimitMB,
-        dataUsedMB: session.dataUsedMB,
-        speedMbps: session.speedMbps,
-        startDate: session.startDate,
-        expiryDate: session.expiryDate,
-        paymentMethod: session.paymentMethod
-      })));
-    } catch (error) {
-      res.status(500).json({ error: "Failed to fetch user sessions" });
     }
   });
 
