@@ -97,13 +97,28 @@ function isGuestClient(req: Request): boolean {
   return remoteIp.startsWith(`${apPrefix}.`);
 }
 
+function normalizePath(path: string): string {
+  let decoded = path;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    // Malformed percent escapes: compare the raw path.
+    decoded = path;
+  }
+  // Express routes are case-insensitive and tolerate duplicate slashes, so
+  // normalize before prefix matching. Otherwise /API/ADMIN/analytics reaches
+  // the same route while slipping past a case-sensitive prefix check.
+  return decoded.toLowerCase().replace(/\/{2,}/g, "/");
+}
+
 function isAdminSurface(path: string): boolean {
-  return path === "/admin" ||
-    path.startsWith("/admin/") ||
-    path === "/api/admin" ||
-    path.startsWith("/api/admin/") ||
-    path === "/api/network/clients" ||
-    path.startsWith("/api/network/clients/");
+  const normalized = normalizePath(path);
+  return normalized === "/admin" ||
+    normalized.startsWith("/admin/") ||
+    normalized === "/api/admin" ||
+    normalized.startsWith("/api/admin/") ||
+    normalized === "/api/network/clients" ||
+    normalized.startsWith("/api/network/clients/");
 }
 
 /** Keep the operator dashboard and its privileged APIs off the public AP. */
