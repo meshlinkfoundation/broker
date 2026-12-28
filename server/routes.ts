@@ -176,9 +176,20 @@ function generateSessionId(): Hex {
 }
 
 // Compute the expected MESH amount (in wei) for a given tier from the config.
-function tierMeshAmountWei(tier: any, network: ActiveNetwork): bigint {
-  const meshPrice = typeof tier.price === "number" ? tier.price : 0;
-  return BigInt(meshPrice) * 10n ** BigInt(network.tokenDecimals);
+// Returns null when the tier has no valid positive whole-token price or the
+// network has an unusable token precision. A null price must never be treated
+// as zero: a zero expected amount would let any PaymentReceived event (even
+// zero) unlock a paid tier.
+function tierMeshAmountWei(tier: any, network: ActiveNetwork): bigint | null {
+  const meshPrice = typeof tier.price === "number" ? tier.price : NaN;
+  if (!Number.isFinite(meshPrice) || !Number.isInteger(meshPrice) || meshPrice <= 0) {
+    return null;
+  }
+  const decimals = Number(network.tokenDecimals);
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
+    return null;
+  }
+  return BigInt(meshPrice) * 10n ** BigInt(decimals);
 }
 
 // Start (or restart) the on-chain payment listener using the active network.
@@ -216,7 +227,7 @@ async function startCryptoListener() {
       console.warn(`[Payment] sessionId ${event.sessionId} paid to wrong operator (got ${event.operator}, expected ${session.expectedOperator})`);
       return;
     }
-    if (event.amount < session.expectedAmount) {
+    if (session.expectedAmount <= BigInt(0) || event.amount < session.expectedAmount) {
       console.warn(`[Payment] sessionId ${event.sessionId} underpaid (got ${event.amount}, expected ${session.expectedAmount})`);
       return;
     }
@@ -414,9 +425,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(503).json({ error: "Operator wallet is not configured" });
       }
 
+      const expectedAmount = tierMeshAmountWei(tier, network);
+      if (expectedAmount === null) {
+        return res.status(400).json({ error: "This tier does not have a valid crypto price configured" });
+      }
+
       const sessionId = generateSessionId();
       const clientIp = networkManager.getClientIp(req);
-      const expectedAmount = tierMeshAmountWei(tier, network);
       const expiresAt = Date.now() + 10 * 60 * 1000; // 10 min to complete payment
 
       pendingCryptoSessions.set(sessionId, {
