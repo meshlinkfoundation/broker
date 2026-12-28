@@ -305,15 +305,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         throw new Error("Configuration not loaded");
       }
 
-      // Filter out disabled tiers before sending to client
-      const filteredConfig = {
-        ...config,
-        pricing: {
-          ...config.pricing,
-          tiers: config.pricing.tiers.filter((t: any) => t.enabled !== false),
-        },
-      };
-
       const activeNetwork = getActiveCryptoNetwork();
       const mode = config.mode === "production" ? "production" : "sandbox";
       const stripeConfigured = Boolean(process.env.STRIPE_SECRET_KEY);
@@ -327,9 +318,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await recordPortalEvent("portal_viewed", clientIp);
       }
 
+      // Build the public config from an explicit allow-list. Spreading the
+      // loaded config would disclose server-only sections such as admin
+      // credentials to every client on the hotspot.
       const publicConfig = {
-        ...filteredConfig,
         mode,
+        serviceProfile: config.serviceProfile,
+        nodeInfo: config.nodeInfo,
+        branding: config.branding,
+        features: config.features,
+        pricing: {
+          currency: config.pricing.currency,
+          fiatCurrency: config.pricing.fiatCurrency,
+          // Hide disabled tiers from the portal.
+          tiers: config.pricing.tiers.filter((t: any) => t.enabled !== false),
+        },
+        ...(config.network ? { network: config.network } : {}),
         portal: portalPublicConfig(),
         stripe: {
           enabled: stripeEnabled,
