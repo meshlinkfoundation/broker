@@ -601,7 +601,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { tierId, userIdentifier, paymentMethod, paymentReference, stripeSessionId } = req.body;
 
-      if (!config || !tierId || !userIdentifier) {
+      if (!config || !tierId || typeof userIdentifier !== "string" || !userIdentifier.trim()) {
         return res.status(400).json({ error: "Missing required parameters" });
       }
 
@@ -610,9 +610,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Invalid tier" });
       }
 
-      // Verify Stripe payment if applicable
-      if (paymentMethod === 'stripe' && !tier.isFree) {
-        if (!stripeSessionId) {
+      // The server decides whether payment is required from the tier config.
+      // Never trust the client-supplied paymentMethod to skip verification:
+      // only free tiers may be granted without a verified payment.
+      const isFreeTier = tier.isFree === true;
+      let resolvedPaymentReference: string;
+      let verifiedStripeSessionId: string | undefined;
+
+      if (isFreeTier) {
+        const requestedReference = typeof paymentReference === "string"
+          ? paymentReference.trim().slice(0, 200)
+          : "";
+        resolvedPaymentReference = requestedReference || `free_access_${Date.now()}`;
+      } else {
+        if (paymentMethod !== "stripe") {
+          return res.status(400).json({ error: "Paid tiers require a completed card payment" });
+        }
+        if (typeof stripeSessionId !== "string" || !stripeSessionId) {
           return res.status(400).json({ error: "Missing Stripe session ID" });
         }
 
@@ -639,6 +653,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ error: "Stripe payment does not match this access request" });
         }
 
+        verifiedStripeSessionId = stripeSessionId;
+        resolvedPaymentReference = `stripe_${stripeSessionId}`;
+
         console.log(`[Routes] Stripe session ${stripeSessionId} verified - payment_status: ${session.payment_status}`);
         await recordPortalEvent("payment_succeeded", networkManager.getClientIp(req), {
           tierId: tier.id,
@@ -647,10 +664,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      const resolvedPaymentReference = paymentMethod === "stripe" && stripeSessionId
-        ? `stripe_${stripeSessionId}`
-        : (paymentReference || `payment_${Date.now()}`);
-      if (paymentMethod === "stripe") {
+      if (verifiedStripeSessionId) {
         const existingSession = await storage.getAccessSessionByPaymentReference(resolvedPaymentReference);
         if (existingSession) {
           if (existingSession.expiryDate.getTime() <= Date.now()) {
@@ -678,6 +692,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const startDate = new Date();
       const { durationSeconds, expiryDate } = accessWindowForTier(tier, startDate);
       const clientIp = networkManager.getClientIp(req);
+      const verifiedPaymentMethod = isFreeTier ? "free" : "stripe";
 
       // Create access session with clientIp in SQLite
       const accessSession = await storage.createAccessSession({
@@ -686,14 +701,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         clientIp,
         tierId: tier.id,
         tierName: tier.name,
-        paymentMethod: paymentMethod || 'stripe',
+        paymentMethod: verifiedPaymentMethod,
         paymentReference: resolvedPaymentReference,
         startDate,
         expiryDate,
         dataLimitMB: tier.dataLimitMB,
         dataUsedMB: 0,
         speedMbps: tier.speedMbps.toString(),
-        price: paymentMethod === "stripe" ? Number(tier.fiatPrice || 0) : Number(tier.price || 0),
+        price: isFreeTier ? 0 : Number(tier.fiatPrice || 0),
         status: 'active',
         nodeOperator: config.nodeInfo.operator,
         lastAccessAt: null,
@@ -704,7 +719,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await networkManager.grantAccess(clientIp, durationSeconds, speedMbps);
       await recordPortalEvent("access_granted", clientIp, {
         tierId: tier.id,
-        paymentMethod: paymentMethod || "stripe",
+        paymentMethod: verifiedPaymentMethod,
       });
 
       const accessLength = durationSeconds > 0 ? `${tier.durationHours}h` : "unlimited";
