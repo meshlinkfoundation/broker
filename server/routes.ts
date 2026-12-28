@@ -128,21 +128,60 @@ interface PendingCryptoSession {
 }
 const pendingCryptoSessions = new Map<string, PendingCryptoSession>();
 
+// Admin tokens are HMAC-signed with a random per-process secret (rotated on
+// password change and restart) and carry a fixed expiry. They are no longer
+// derived from the password itself, so leaking a token does not reveal the
+// password and a token cannot be forged from a guessed password.
+const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+let adminTokenSecret = crypto.randomBytes(32);
+
 function signAdminToken(): string {
-  const payload = Buffer.from(JSON.stringify({ v: 1 })).toString("base64url");
-  const signature = crypto.createHmac("sha256", String(config?.admin?.password || "")).update(payload).digest("base64url");
+  const now = Date.now();
+  const payload = Buffer.from(
+    JSON.stringify({ v: 1, iat: now, exp: now + ADMIN_TOKEN_TTL_MS }),
+  ).toString("base64url");
+  const signature = crypto.createHmac("sha256", adminTokenSecret).update(payload).digest("base64url");
   return `${payload}.${signature}`;
 }
 
 function adminTokenValid(token: string): boolean {
-  const secret = String(config?.admin?.password || "");
-  const [payload, signature] = token.split(".");
-  if (!secret || !payload || !signature) return false;
-  const expected = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payload, signature] = parts;
+  if (!payload || !signature) return false;
+
+  const expected = crypto.createHmac("sha256", adminTokenSecret).update(payload).digest("base64url");
   const actualBuffer = Buffer.from(signature);
   const expectedBuffer = Buffer.from(expected);
   if (actualBuffer.length !== expectedBuffer.length) return false;
-  return crypto.timingSafeEqual(actualBuffer, expectedBuffer);
+  if (!crypto.timingSafeEqual(actualBuffer, expectedBuffer)) return false;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return parsed?.v === 1 && typeof parsed.exp === "number" && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function adminPasswordMatches(candidate: string, saved: string): boolean {
+  // Hash both sides first so timingSafeEqual gets equal-length buffers and the
+  // comparison does not leak the stored password length or content.
+  const actual = crypto.createHash("sha256").update(candidate).digest();
+  const expected = crypto.createHash("sha256").update(saved).digest();
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_LOGIN_MAX_FAILURES = 10;
+const adminLoginFailures = new Map<string, { count: number; firstFailureAt: number }>();
+
+function adminLoginRateKey(req: Request): string {
+  try {
+    return networkManager.getClientIp(req);
+  } catch {
+    return req.socket?.remoteAddress || "unknown";
+  }
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
@@ -854,7 +893,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Admin dashboard not enabled" });
       }
 
-      if (password === config.admin.password) {
+      const key = adminLoginRateKey(req);
+      const now = Date.now();
+      const record = adminLoginFailures.get(key);
+      if (record && now - record.firstFailureAt > ADMIN_LOGIN_WINDOW_MS) {
+        adminLoginFailures.delete(key);
+      }
+      const current = adminLoginFailures.get(key);
+      if (current && current.count >= ADMIN_LOGIN_MAX_FAILURES) {
+        const retryAfter = Math.max(
+          1,
+          Math.ceil((current.firstFailureAt + ADMIN_LOGIN_WINDOW_MS - now) / 1000),
+        );
+        res.setHeader("Retry-After", String(retryAfter));
+        return res.status(429).json({ error: "Too many failed attempts. Try again later." });
+      }
+
+      // Bound the failure map on long-running processes.
+      if (adminLoginFailures.size > 1000) {
+        adminLoginFailures.forEach((entry, ip) => {
+          if (now - entry.firstFailureAt > ADMIN_LOGIN_WINDOW_MS) adminLoginFailures.delete(ip);
+        });
+      }
+
+      const savedPassword = String(config.admin?.password ?? "");
+      if (typeof password === "string" && savedPassword && adminPasswordMatches(password, savedPassword)) {
+        adminLoginFailures.delete(key);
         const token = signAdminToken();
         res.json({
           success: true,
@@ -862,6 +926,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           nodeInfo: config.nodeInfo
         });
       } else {
+        if (current) current.count += 1;
+        else adminLoginFailures.set(key, { count: 1, firstFailureAt: now });
         res.status(401).json({ error: "Invalid password" });
       }
     } catch (error) {
@@ -875,11 +941,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const currentPassword = String(req.body?.currentPassword ?? "");
       const newPassword = String(req.body?.newPassword ?? "").trim();
       const savedPassword = String(config?.admin?.password ?? "");
-      if (!savedPassword || currentPassword !== savedPassword) {
+      if (!savedPassword || !adminPasswordMatches(currentPassword, savedPassword)) {
         return res.status(401).json({ error: "Current password is wrong" });
       }
-      if (!newPassword || newPassword.length > 200) {
-        return res.status(400).json({ error: "Choose a new password" });
+      if (!newPassword || newPassword.length < 8 || newPassword.length > 200) {
+        return res.status(400).json({ error: "Choose a new password between 8 and 200 characters" });
       }
       if (newPassword === savedPassword) {
         return res.status(400).json({ error: "That is already the password" });
@@ -898,6 +964,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       fs.writeFileSync(temporaryPath, `${JSON.stringify(baseConfig, null, 2)}\n`);
       fs.renameSync(temporaryPath, configPath);
       loadConfig();
+      // Invalidate every previously issued token.
+      adminTokenSecret = crypto.randomBytes(32);
 
       res.json({ success: true, token: signAdminToken() });
     } catch (error) {
