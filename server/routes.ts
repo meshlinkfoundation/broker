@@ -674,7 +674,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      const sessionGuid = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      // sessionGuid is returned to clients and used by the unauthenticated
+      // /api/access/:sessionGuid lookup, so it must not be guessable.
+      const sessionGuid = `session_${crypto.randomUUID()}`;
       const startDate = new Date();
       const { durationSeconds, expiryDate } = accessWindowForTier(tier, startDate);
       const clientIp = networkManager.getClientIp(req);
